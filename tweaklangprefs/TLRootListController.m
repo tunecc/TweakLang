@@ -979,43 +979,54 @@ static NSString *TLDisplayTitleForLanguageValue(NSString *value, NSLocale *local
 
     if (bundlePath.length > 0) {
         PSSpecifier *toolsGroup = [PSSpecifier groupSpecifierWithName:
-            TLLocalizedString(@"filza.group_title", @"Folder")];
-        [toolsGroup setProperty:TLLocalizedString(@"filza.group_footer",
-            @"Open this tweak's bundle folder in Filza.")
+            TLLocalizedString(@"filemanager.group_title", @"Folder")];
+        [toolsGroup setProperty:TLLocalizedString(@"filemanager.group_footer",
+            @"Open this tweak's bundle folder. Filza is used when available; otherwise Fila.")
                         forKey:@"footerText"];
         [specs addObject:toolsGroup];
 
-        PSSpecifier *filzaButton = [PSSpecifier preferenceSpecifierNamed:
-            TLLocalizedString(@"filza.open_button", @"Open in Filza")
+        PSSpecifier *folderButton = [PSSpecifier preferenceSpecifierNamed:
+            TLLocalizedString(@"filemanager.open_button", @"Open in File Manager")
             target:self
             set:NULL
             get:NULL
             detail:Nil
             cell:PSButtonCell
             edit:Nil];
-        filzaButton.buttonAction = @selector(openBundleFolderInFilza:);
-        [filzaButton setProperty:bundlePath forKey:@"bundlePath"];
-        [specs addObject:filzaButton];
+        folderButton.buttonAction = @selector(openBundleFolderInFileManager:);
+        [folderButton setProperty:bundlePath forKey:@"bundlePath"];
+        [specs addObject:folderButton];
     }
 
     return specs;
 }
 
-- (void)openBundleFolderInFilza:(PSSpecifier *)specifier {
+- (void)openBundleFolderInFileManager:(PSSpecifier *)specifier {
     NSString *bundlePath = [specifier propertyForKey:@"bundlePath"];
     if (bundlePath.length == 0) {
         return;
     }
 
+    [self attemptOpenBundleFolderAtPath:bundlePath
+                              urlPrefix:@"filza://view"
+                         fallbackPrefix:@"fila://view"];
+}
+
+- (void)attemptOpenBundleFolderAtPath:(NSString *)bundlePath
+                            urlPrefix:(NSString *)urlPrefix
+                       fallbackPrefix:(NSString *)fallbackPrefix {
     NSString *encodedPath = [bundlePath stringByAddingPercentEncodingWithAllowedCharacters:
         [NSCharacterSet URLPathAllowedCharacterSet]];
     if (encodedPath.length == 0) {
         encodedPath = bundlePath;
     }
 
-    NSURL *url = [NSURL URLWithString:[@"filza://view" stringByAppendingString:encodedPath]];
+    NSURL *url = encodedPath.length > 0
+        ? [NSURL URLWithString:[urlPrefix stringByAppendingString:encodedPath]]
+        : nil;
     if (!url) {
-        [self presentFilzaUnavailableAlert];
+        [self handleBundleFolderOpenFailureWithFallbackPrefix:fallbackPrefix
+                                                    bundlePath:bundlePath];
         return;
     }
 
@@ -1023,22 +1034,35 @@ static NSString *TLDisplayTitleForLanguageValue(NSString *value, NSLocale *local
     [application openURL:url
                  options:@{}
        completionHandler:^(BOOL success) {
-           if (!success) {
-               dispatch_async(dispatch_get_main_queue(), ^{
-                   [self presentFilzaUnavailableAlert];
-               });
+           if (success) {
+               return;
            }
+           dispatch_async(dispatch_get_main_queue(), ^{
+               [self handleBundleFolderOpenFailureWithFallbackPrefix:fallbackPrefix
+                                                           bundlePath:bundlePath];
+           });
        }];
 }
 
-- (void)presentFilzaUnavailableAlert {
+- (void)handleBundleFolderOpenFailureWithFallbackPrefix:(NSString *)fallbackPrefix
+                                             bundlePath:(NSString *)bundlePath {
+    if (fallbackPrefix.length > 0) {
+        [self attemptOpenBundleFolderAtPath:bundlePath
+                                  urlPrefix:fallbackPrefix
+                             fallbackPrefix:nil];
+        return;
+    }
+    [self presentFileManagerUnavailableAlert];
+}
+
+- (void)presentFileManagerUnavailableAlert {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:
-        TLLocalizedString(@"filza.unavailable_title", @"Filza Unavailable")
-        message:TLLocalizedString(@"filza.unavailable_message",
-            @"Couldn't open Filza. Make sure Filza is installed and its URL scheme is enabled.")
+        TLLocalizedString(@"filemanager.unavailable_title", @"File Manager Unavailable")
+        message:TLLocalizedString(@"filemanager.unavailable_message",
+            @"Couldn't open Filza or Fila. Make sure one of them is installed and its URL scheme is enabled.")
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:
-        TLLocalizedString(@"filza.unavailable_confirm", @"OK")
+        TLLocalizedString(@"filemanager.unavailable_confirm", @"OK")
         style:UIAlertActionStyleDefault
         handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];

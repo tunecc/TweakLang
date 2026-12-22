@@ -15,9 +15,9 @@
 "language.instructions" = "Choose which localization this tweak's settings page should use.";
 "language.current_format" = "Current selection: %@";
 "language.selected_format" = "[Selected] %@";
-"filza.group_title" = "Folder";
-"filza.group_footer" = "Open this tweak's bundle folder in Filza.";
-"filza.open_button" = "Open in Filza";
-"filza.unavailable_title" = "Filza Unavailable";
-"filza.unavailable_message" = "Couldn't open Filza. Make sure Filza is installed and its URL scheme is enabled.";
-"filza.unavailable_confirm" = "OK";
+"filemanager.group_title" = "Folder";
+"filemanager.group_footer" = "Open this tweak's bundle folder. Filza is used when available; otherwise Fila.";
+"filemanager.open_button" = "Open in File Manager";
+"filemanager.unavailable_title" = "File Manager Unavailable";
+"filemanager.unavailable_message" = "Couldn't open Filza or Fila. Make sure one of them is installed and its URL scheme is enabled.";
+"filemanager.unavailable_confirm" = "OK";

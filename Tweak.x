@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import <string.h>
 
 #import "TLAdapters.h"
@@ -440,6 +441,85 @@ static NSString *targetLanguageForBundle(NSBundle *bundle) {
     return nil;
 }
 
+// B8：设置.app 在同一进程内缓存偏好面板的 PSListController。用户离开再进入时复用
+// 同一个实例，不重建 specifier，B4/B5 也就没有机会重新取文案。这里按“控制器实际
+// 应该显示的语言”判断：资源型取 lang_ 覆盖，适配器型取其已声明且已配置的语言，
+// 都没有则回落到系统默认。每次重新出现只比较一次，变化时才重建，避免新控制器
+// 在 viewWillAppear 里被重复构建。
+static NSString *effectiveLanguageForBundle(NSBundle *bundle) {
+    NSString *language = targetLanguageForBundle(bundle);
+    if (language.length > 0) {
+        return language;
+    }
+
+    const TLAdapterEntry *entry = TLAdapterForBundle([bundle bundlePath]);
+    if (!entry) {
+        return nil;
+    }
+
+    NSString *adapterLanguage = configuredLanguageForAdapter(entry);
+    if (adapterLanguage.length > 0 && adapterSupportsLanguage(entry, adapterLanguage)) {
+        return adapterLanguage;
+    }
+
+    return nil;
+}
+
+@interface PSListController : NSObject
+- (NSBundle *)bundle;
+- (void)reloadSpecifiers;
+@end
+
+static char PSListAppliedLanguageKey;
+
+static void refreshLanguageForListController(id controller) {
+    // 没有任何语言覆盖时，控制器不可能需要重建，保持零额外开销。
+    if (bundleLanguageMap.count == 0 && adapterImageLanguageMap.count == 0) {
+        return;
+    }
+
+    if (![controller respondsToSelector:@selector(bundle)]) {
+        return;
+    }
+
+    NSBundle *bundle = nil;
+    @try {
+        bundle = [(PSListController *)controller bundle];
+    }
+    @catch (NSException *exception) {
+        return;
+    }
+
+    if (![bundle isKindOfClass:[NSBundle class]]) {
+        return;
+    }
+
+    NSString *language = effectiveLanguageForBundle(bundle);
+    id applied = objc_getAssociatedObject(controller, &PSListAppliedLanguageKey);
+
+    // 首次出现：控制器刚构建，specifier 已经是当前语言，只记录基准。
+    if (applied == nil) {
+        objc_setAssociatedObject(controller, &PSListAppliedLanguageKey,
+                                 language ?: (id)[NSNull null],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    NSString *appliedLanguage = [applied isEqual:[NSNull null]] ? nil : (NSString *)applied;
+    if (appliedLanguage == language ||
+        (appliedLanguage.length > 0 && [appliedLanguage isEqualToString:language])) {
+        return;
+    }
+
+    objc_setAssociatedObject(controller, &PSListAppliedLanguageKey,
+                             language ?: (id)[NSNull null],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if ([controller respondsToSelector:@selector(reloadSpecifiers)]) {
+        [(PSListController *)controller reloadSpecifiers];
+    }
+}
+
 static NSArray *tableCandidates(NSBundle *bundle, NSString *tableName) {
     NSMutableOrderedSet *tables = [NSMutableOrderedSet orderedSet];
 
@@ -545,6 +625,18 @@ static void preferencesChanged(CFNotificationCenterRef center,
         }
     }
     return %orig;
+}
+
+%end
+
+// B8：设置.app 缓存的偏好面板控制器被重新推入时，只有语言相对上次出现发生变化才
+// reloadSpecifiers。插在这里而不是 NSBundle 的字符串 hook 里，是因为字符串 hook 只在
+// 控制器构建时被调用，控制器被缓存后根本不会再走到那里。
+%hook PSListController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    refreshLanguageForListController(self);
 }
 
 %end

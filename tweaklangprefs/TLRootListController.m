@@ -8,6 +8,7 @@
 #define PREF_NOTIFICATION CFSTR("com.tune.tweaklang/prefschanged")
 #define LANG_KEY_PREFIX   @"lang_"
 #define UI_LANG_KEY       @"ui_language"
+#define SELF_BUNDLE_KEY   @"TweakLangPrefs"
 
 @interface TLLanguageListController : PSListController
 @end
@@ -217,6 +218,14 @@ static void TLWriteLanguageOverrideValue(NSString *value, NSString *bundleKey, N
             (__bridge CFStringRef)PREF_DOMAIN);
     }
 
+    // TweakLang 自身的界面语言已并入普通条目：写入即生效，旧独立入口的键不再保留。
+    if ([bundleKey isEqualToString:SELF_BUNDLE_KEY]) {
+        CFPreferencesSetAppValue(
+            (__bridge CFStringRef)UI_LANG_KEY,
+            NULL,
+            (__bridge CFStringRef)PREF_DOMAIN);
+    }
+
     CFPreferencesAppSynchronize((__bridge CFStringRef)PREF_DOMAIN);
 }
 
@@ -259,34 +268,48 @@ static NSDictionary *TLLocalizedTable(NSBundle *bundle, NSString *language, NSSt
 }
 
 static NSString *TLInterfaceLanguagePreference(void) {
-    CFPropertyListRef value = CFPreferencesCopyAppValue(
-        (__bridge CFStringRef)UI_LANG_KEY,
-        (__bridge CFStringRef)PREF_DOMAIN);
-    if (!value) return @"system";
-
-    if (CFGetTypeID(value) != CFStringGetTypeID()) {
-        CFRelease(value);
-        return @"system";
+    NSString *language = TLReadStringPreference(
+        TLPreferenceKeyForName(SELF_BUNDLE_KEY));
+    if (language.length > 0) {
+        return language;
     }
 
-    NSString *language = CFBridgingRelease(value);
-    return language.length > 0 ? language : @"system";
-}
+    // 旧版右上角入口写入的 ui_language：首次读取时一次性迁移到
+    // lang_TweakLangPrefs 并删除旧键；此后不再写入 ui_language。
+    CFPropertyListRef legacy = CFPreferencesCopyAppValue(
+        (__bridge CFStringRef)UI_LANG_KEY,
+        (__bridge CFStringRef)PREF_DOMAIN);
+    if (legacy) {
+        NSString *legacyLanguage = nil;
+        if (CFGetTypeID(legacy) == CFStringGetTypeID()) {
+            legacyLanguage = CFBridgingRelease(legacy);
+            if (legacyLanguage.length == 0) {
+                legacyLanguage = nil;
+            }
+        } else {
+            CFRelease(legacy);
+        }
 
-static void TLSetInterfaceLanguagePreference(NSString *value) {
-    if (value.length == 0 || [value isEqualToString:@"system"]) {
         CFPreferencesSetAppValue(
             (__bridge CFStringRef)UI_LANG_KEY,
             NULL,
             (__bridge CFStringRef)PREF_DOMAIN);
-    } else {
-        CFPreferencesSetAppValue(
-            (__bridge CFStringRef)UI_LANG_KEY,
-            (__bridge CFStringRef)value,
-            (__bridge CFStringRef)PREF_DOMAIN);
+
+        if (legacyLanguage) {
+            CFPreferencesSetAppValue(
+                (__bridge CFStringRef)TLPreferenceKeyForName(SELF_BUNDLE_KEY),
+                (__bridge CFStringRef)legacyLanguage,
+                (__bridge CFStringRef)PREF_DOMAIN);
+        }
+
+        CFPreferencesAppSynchronize((__bridge CFStringRef)PREF_DOMAIN);
+
+        if (legacyLanguage) {
+            return legacyLanguage;
+        }
     }
 
-    CFPreferencesAppSynchronize((__bridge CFStringRef)PREF_DOMAIN);
+    return @"system";
 }
 
 static NSString *TLLocalizedString(NSString *key, NSString *fallback) {
@@ -389,6 +412,10 @@ static NSString *TLDisplayTitleForLanguageValue(NSString *value, NSLocale *local
 - (NSMutableArray *)buildSpecifiers {
     NSMutableArray *specs = [NSMutableArray array];
 
+    // 先触发一次界面语言读取：旧 ui_language 需要在读取 TweakLang 自身条目
+    // 之前完成到 lang_TweakLangPrefs 的迁移，否则首帧会把该条目显示成“跟随系统”。
+    (void)TLInterfaceLanguagePreference();
+
     NSArray *bundles = [self displayBundles];
 
     if (bundles.count == 0) {
@@ -476,59 +503,11 @@ static NSString *TLDisplayTitleForLanguageValue(NSString *value, NSLocale *local
 - (void)updateLocalizedChrome {
     self.title = @"";
     self.navigationItem.title = @"";
-    UIBarButtonItem *languageButton = [[UIBarButtonItem alloc]
-        initWithTitle:TLLocalizedString(@"ui.button", @"Lang")
-                style:UIBarButtonItemStylePlain
-               target:self
-               action:@selector(showInterfaceLanguagePicker)];
     UIBarButtonItem *refreshButton = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
                              target:self
                              action:@selector(refreshBundleList)];
-    self.navigationItem.rightBarButtonItems = @[languageButton, refreshButton];
-}
-
-- (void)showInterfaceLanguagePicker {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:
-        TLLocalizedString(@"ui.picker.title", @"TweakLang Interface")
-        message:TLLocalizedString(@"ui.picker.message",
-            @"Choose the interface language for this settings page.")
-        preferredStyle:UIAlertControllerStyleActionSheet];
-
-    NSArray *options = @[
-        @{ @"value": @"system", @"title": TLLocalizedString(@"ui.picker.system", @"System Default") },
-        @{ @"value": @"en", @"title": TLLocalizedString(@"ui.picker.english", @"English") },
-        @{ @"value": @"zh-Hans", @"title": TLLocalizedString(@"ui.picker.zh_hans", @"Simplified Chinese") },
-    ];
-
-    for (NSDictionary *option in options) {
-        UIAlertAction *action = [UIAlertAction actionWithTitle:option[@"title"]
-            style:UIAlertActionStyleDefault
-            handler:^(__unused UIAlertAction *selectedAction) {
-                [self setInterfaceLanguage:option[@"value"]];
-            }];
-        [alert addAction:action];
-    }
-
-    UIAlertAction *cancel = [UIAlertAction actionWithTitle:
-        TLLocalizedString(@"ui.picker.cancel", @"Cancel")
-        style:UIAlertActionStyleCancel
-        handler:nil];
-    [alert addAction:cancel];
-
-    UIPopoverPresentationController *popover = alert.popoverPresentationController;
-    if (popover) {
-        popover.barButtonItem = self.navigationItem.rightBarButtonItem;
-    }
-
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)setInterfaceLanguage:(NSString *)value {
-    TLSetInterfaceLanguagePreference(value);
-    [self updateLocalizedChrome];
-    _specifiers = nil;
-    [self reloadSpecifiers];
+    self.navigationItem.rightBarButtonItems = @[refreshButton];
 }
 
 - (void)refreshBundleList {
@@ -670,7 +649,7 @@ static NSString *TLDisplayTitleForLanguageValue(NSString *value, NSLocale *local
                       settingsLabels:(NSDictionary *)settingsLabels
                       seenBundleKeys:(NSMutableSet *)seen {
     NSString *bundleName = [[bundlePath lastPathComponent] stringByDeletingPathExtension];
-    if (bundleName.length == 0 || [bundleName isEqualToString:@"TweakLangPrefs"]) {
+    if (bundleName.length == 0) {
         return nil;
     }
 

@@ -2,7 +2,7 @@
 
 ## 目的
 
-TweakLang 为 iPhone「设置.app」中的越狱插件偏好面板单独指定显示语言。它只处理偏好面板，不修改系统全局语言，也不修改被 Hook 插件自身的文件。
+TweakLang 为 iPhone「设置.app」中的越狱插件偏好面板单独指定显示语言。它只处理偏好面板，不修改系统全局语言，也不修改被 Hook 插件自身的文件。TweakLang 自身的界面语言也使用同一套条目与键机制，不再有独立入口。
 
 本规格描述完整目标行为，包含两类覆盖机制：
 
@@ -24,7 +24,7 @@ TweakLang 为 iPhone「设置.app」中的越狱插件偏好面板单独指定�
 - 偏好域：`com.tune.tweaklang`
 - 变更通知：`com.tune.tweaklang/prefschanged`（Darwin 通知中心，Coalesce）
 - 语言覆盖键：`lang_<bundleKey>`，值为语言代码；`system` 或空值表示删除该键
-- 界面语言键：`ui_language`，只影响 TweakLang 自己的设置页，取值 `system` / `en` / `zh-Hans`
+- TweakLang 自身界面语言：与普通插件相同，使用 `lang_TweakLangPrefs`；旧键 `ui_language` 仅作为兼容输入，在读取时一次性迁移到 `lang_TweakLangPrefs` 并删除，不再写入
 
 ## 行为
 
@@ -44,7 +44,7 @@ TweakLangPrefs 在每次构建 specifier 时扫描偏好 bundle，条目按显�
   - **命中**：保留条目，语言集合取适配器声明的语言，并标记为适配器条目；
   - **未命中**：跳过该 bundle。
 - 显示名优先取 `Library/PreferenceLoader/Preferences/*.plist` 中 `entry.label`（按 bundle 名、bundleKey、normalized bundleKey、`CFBundleIdentifier` 及其尾段匹配），其次取 `CFBundleDisplayName` / `CFBundleName`，最后回退 bundleKey；同名多项时追加 ` (bundleKey)` 区分。
-- `bundleKey` 已出现过则跳过；`TweakLangPrefs` 自身跳过。
+- `bundleKey` 已出现过则跳过；`TweakLangPrefs` 自身不再跳过，作为普通条目参与扫描与排序（显示名取 PreferenceLoader label `TweakLang`）。
 
 ### B2 语言选项
 
@@ -52,15 +52,17 @@ TweakLangPrefs 在每次构建 specifier 时扫描偏好 bundle，条目按显�
 
 - 第一项固定为 `system`；
 - 其余为 B1 得到的语言集合，按代码大小写不敏感排序；
-- 标题由 `ui_language` 决定的 locale 通过 `displayNameForKey:NSLocaleIdentifier` 生成，格式为 `名称 (代码)`，取不到名称时直接显示代码。
+- 标题由 TweakLang 当前界面语言（`lang_TweakLangPrefs` 的生效值，未设置时为系统）决定的 locale 通过 `displayNameForKey:NSLocaleIdentifier` 生成，格式为 `名称 (代码)`，取不到名称时直接显示代码。
 
 ### B3 选择语言
 
 用户选择某个值后：
 
 - 写入 `lang_<bundleKey>`（`system` 或空值则删除该键），同时清理历史遗留键；
+- 选择对象为 `TweakLangPrefs` 自身条目时，同一写入即 TweakLang 界面语言偏好，并删除旧键 `ui_language`；
 - `CFPreferencesAppSynchronize`；
-- 投递 `com.tune.tweaklang/prefschanged`。
+- 投递 `com.tune.tweaklang/prefschanged`；
+- 返回列表后，TweakLang 设置页立即使用新选择的界面语言，无需重启设置.app。
 
 ### B4 资源型覆盖
 
@@ -140,6 +142,12 @@ TweakLang 在 Preferences 进程内 hook `-[PSListController viewWillAppear:]`�
 
 B8 不改变 B4/B5 的字符串解析与返回逻辑，只让已缓存的设置页在新语言下重建一次 specifier。
 
+### B9 界面语言入口
+
+- TweakLang 设置页不提供右上角“Lang”按钮，也不提供独立的界面语言选择弹窗；右上角仅保留刷新按钮。
+- TweakLang 自身的界面语言只能通过“已安装的插件”列表中的 TweakLang 条目设置，与普通插件使用同一个语言选择页、同一套 `lang_<bundleKey>` 机制和同一排序规则。
+- 旧键 `ui_language` 仅作为兼容输入：读取界面语言时若 `lang_TweakLangPrefs` 不存在而 `ui_language` 存在，则把值迁移到 `lang_TweakLangPrefs` 并删除旧键；此后不再写入 `ui_language`。
+
 ## 不变量
 
 - 只注入 `Preferences` 进程（`INSTALL_TARGET_PROCESSES = Preferences`）。
@@ -149,6 +157,7 @@ B8 不改变 B4/B5 的字符串解析与返回逻辑，只让已缓存的设置�
 - `bundleName` 必须等于 bundle 真实目录名；B6 的结构使它不可能被违反。
 - B8 对每个控制器实例的每种生效语言最多重建一次；语言未变化时不重建。
 - B8 只在设置页重新出现时生效；目标页正在前台时，不因其不可见的后台偏好变更而强制刷新。
+- TweakLang 自身语言与普通插件共用同一列表条目、语言选择页和 `lang_*` 键机制；`ui_language` 只读不写（迁移时删除除外）。
 
 ## 已知限制
 
@@ -158,3 +167,4 @@ B8 不改变 B4/B5 的字符串解析与返回逻辑，只让已缓存的设置�
 - 适配器注册表是人工维护的白名单，未登记的「无 `.lproj`」bundle 不会出现在列表中。
 - `HelloKbAIPrefs` 的 `__objc_methname` 中除 `preferredLanguages` 外也存在 `preferredLocalizations` selector。该路径由既有的资源型覆盖（B4）覆盖，因此适配器 hook 是双保险而非唯一生效路径；但无法静态判定它是否真被调用——`__objc_selrefs` 共 527 项且全部非零，通过 `LC_DYLD_CHAINED_FIXUPS` 编码，只能在运行时绑定后确认。
 - `bundleLanguageMap` / `bundleLanguageAliasMap` / `adapterImageLanguageMap` 在 Darwin 通知线程被整体替换、在主线程读取，沿用项目既有的无锁替换模式。
+- 旧版 `ui_language` 在首次读取界面语言时迁移；迁移前已经存在的选择不会丢失。

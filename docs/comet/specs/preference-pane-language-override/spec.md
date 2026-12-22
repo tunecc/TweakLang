@@ -121,6 +121,25 @@ TweakLang 额外 hook `+[NSLocale preferredLanguages]`。
 - 任何一步失败（bundle 不存在、`NSBundle bundleWithPath:` 返回 nil、`.strings` 读不出来、`dladdr` 失败等）都回退到原有返回值，不抛异常、不缓存错误状态。
 - 收到 `com.tune.tweaklang/prefschanged` 时重载偏好映射并清空 strings 缓存。
 
+### B8 设置面板进程内刷新
+
+iOS 18 的设置.app 在同一进程内缓存偏好面板的 `PSListController` 实例。用户从目标页返回、再次进入时复用同一实例，不重建 specifier，也不再调用 B4/B5 的本地化接口；若期间语言覆盖发生变化，页面会停留在首次构建时的语言，直到设置.app 进程重启。
+
+TweakLang 在 Preferences 进程内 hook `-[PSListController viewWillAppear:]`：
+
+1. 取控制器的 `bundle`（`NSBundle`）。
+2. 计算该 bundle 当前生效语言：
+   - 资源型：`targetLanguageForBundle` 的命中值；
+   - 适配器型：该 bundle 命中适配器注册表，且配置值属于该适配器声明的语言；
+   - 都没有：系统默认（无覆盖）。
+3. 首次见到该控制器时只记录生效语言，不重建，避免新控制器重复构建。
+4. 同一控制器再次出现时比较记录值：
+   - 语言相同：不重建；
+   - 语言不同（含“系统默认 ↔ 指定语言”及两种指定语言之间）：调用一次 `reloadSpecifiers`，并更新记录。
+5. 控制器没有 `bundle`、`bundle` 不是 `NSBundle`、或没有 `reloadSpecifiers` 时安全跳过，保持原有行为。
+
+B8 不改变 B4/B5 的字符串解析与返回逻辑，只让已缓存的设置页在新语言下重建一次 specifier。
+
 ## 不变量
 
 - 只注入 `Preferences` 进程（`INSTALL_TARGET_PROCESSES = Preferences`）。
@@ -128,10 +147,12 @@ TweakLang 额外 hook `+[NSLocale preferredLanguages]`。
 - `system` 永远是每个条目的第一项，且永不写入偏好文件。
 - 不修改任何第三方插件的文件；所有效果都在运行时产生。
 - `bundleName` 必须等于 bundle 真实目录名；B6 的结构使它不可能被违反。
+- B8 对每个控制器实例的每种生效语言最多重建一次；语言未变化时不重建。
+- B8 只在设置页重新出现时生效；目标页正在前台时，不因其不可见的后台偏好变更而强制刷新。
 
 ## 已知限制
 
-- 适配器型覆盖要求目标插件在**每次需要文案时**重新查询 `+[NSLocale preferredLanguages]`。若某插件把判定结果缓存进静态变量，需要重新进入设置页（极端情况需 respring）才会变化。已确认 Hello 键盘侠 的 `isChinese` 是 `presentFromController:isChinese:plistPath:` 的入参而非 ivar，每次呈现时重新计算。
+- 适配器型覆盖要求目标插件在**每次需要文案时**重新查询 `+[NSLocale preferredLanguages]`。若某插件把判定结果缓存进静态变量，B8 重建 specifier 也无法刷新它，需要插件自身重新查询（极端情况需 respring）。已确认 Hello 键盘侠 的 `isChinese` 是 `presentFromController:isChinese:plistPath:` 的入参而非 ivar，每次呈现时重新计算。
 - **实机可见切换已由用户实测生效**：在 roothide 设备上为该条目选择 English / 简体中文，重新进入 Hello 键盘侠 设置页，文案确认发生切换。
 - 适配器型覆盖只对设置页有效；注入到 UIKit / SpringBoard 的键盘界面不在范围内。
 - 适配器注册表是人工维护的白名单，未登记的「无 `.lproj`」bundle 不会出现在列表中。
